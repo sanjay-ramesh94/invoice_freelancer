@@ -1,19 +1,31 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useReactToPrint } from 'react-to-print';
-import { Printer, Plus, Trash2, ArrowLeft, Save, Mail } from 'lucide-react'; // Added Mail Icon
-import { useNavigate } from 'react-router-dom';
+import html2pdf from 'html2pdf.js';
+import { Printer, Plus, Trash2, Save, Mail, Loader2, Send, Download } from 'lucide-react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { QRCodeCanvas } from 'qrcode.react';
+import toast from 'react-hot-toast';
+import Modal from '../components/ui/Modal';
+import Combobox from '../components/ui/Combobox';
+import { useAuth } from '../context/AuthContext';
 
 export default function CreateInvoice() {
     const navigate = useNavigate();
+    const { id } = useParams();
+    const isEditMode = Boolean(id);
     const componentRef = useRef();
+    const { authFetch } = useAuth();
 
     // --- 1. STATE MANAGEMENT ---
     const [invoiceData, setInvoiceData] = useState({
-        clientName: "ABC Media Pvt Ltd",
+        clientName: "",
         invoiceNo: `INV-${new Date().getFullYear()}-${Math.floor(Math.random() * 1000)}`,
         issueDate: new Date().toISOString().substring(0, 10),
-        paymentDetails: "UPI: sanjay@oksbi\nPhonePe: 98763xxxx\nBank: SBI ***1234",
-        notes: "Thank you for choosing EditLab by Sanjay. Kindly complete payment within the due date."
+        upiId: "sanjayking375-1@okicici",
+        paymentDetails: "Bank: Indian Bank\nAccount: 1234567890\nIFSC: IDIB000X123",
+        notes: "Thank you for choosing EditLab by Sanjay. Kindly complete payment within the due date.",
+        logo: "",
+        brandColor: "#2563eb"
     });
 
     const [items, setItems] = useState([
@@ -21,16 +33,84 @@ export default function CreateInvoice() {
         { id: 2, description: "YouTube thumbnail", qty: 1, rate: 200 },
     ]);
 
-    // --- 2. CALCULATIONS ---
+    const [savedClients, setSavedClients] = useState([]);
+
+    // UI States
+    const [isSaving, setIsSaving] = useState(false);
+
+    // Email States
+    const [isEmailModalOpen, setIsEmailModalOpen] = useState(false);
+    const [emailTo, setEmailTo] = useState("");
+    const [isSending, setIsSending] = useState(false);
+
+
+
+    // --- 2. FETCH DATA (Clients & Invoice if Editing) ---
+    useEffect(() => {
+        // Fetch Clients
+        authFetch('/api/clients')
+            .then(res => res.json())
+            .then(data => {
+                if (Array.isArray(data)) setSavedClients(data);
+                else setSavedClients([]);
+            })
+            .catch(err => {
+                console.error("Failed to load clients", err);
+            });
+
+        // Fetch Settings (Defaults) ONLY if NOT editing
+        if (!isEditMode) {
+            authFetch('/api/settings')
+                .then(res => res.json())
+                .then(data => {
+                    if (data) {
+                        setInvoiceData(prev => ({
+                            ...prev,
+                            upiId: data.upiId || prev.upiId,
+                            paymentDetails: data.paymentDetails || prev.paymentDetails,
+                            notes: data.notes || prev.notes,
+                            logo: data.logo || "",
+                            brandColor: data.brandColor || "#2563eb"
+                        }));
+                    }
+                });
+        }
+
+        // Fetch Invoice if Editing
+        if (isEditMode) {
+            authFetch(`/api/invoices/${id}`)
+                .then(res => res.json())
+                .then(data => {
+                    if (data) {
+                        setInvoiceData({
+                            clientName: data.billTo || "",
+                            invoiceNo: data.invoiceNumber || "",
+                            issueDate: data.issuedDate || "",
+                            upiId: data.paymentUpi || "",
+                            paymentDetails: data.bankName || "",
+                            notes: data.notes || ""
+                        });
+                        if (data.items) setItems(data.items);
+                    }
+                })
+                .catch(err => toast.error("Failed to load invoice"));
+        }
+    }, [isEditMode, id]);
+
+    // --- 3. CALCULATIONS ---
     const subtotal = useMemo(() =>
         items.reduce((sum, item) => sum + (Number(item.qty) || 0) * (Number(item.rate) || 0), 0),
         [items]
     );
     const total = subtotal;
 
-    // --- 3. HANDLERS ---
+    // --- 4. HANDLERS ---
     const handleMetaChange = (field, value) => {
         setInvoiceData(prev => ({ ...prev, [field]: value }));
+    };
+
+    const handleClientSelect = (value) => {
+        setInvoiceData(prev => ({ ...prev, clientName: value }));
     };
 
     const handleItemChange = (index, field, value) => {
@@ -47,8 +127,9 @@ export default function CreateInvoice() {
         setItems(items.filter((_, i) => i !== index));
     };
 
-    // --- 4. SAVE TO DATABASE ---
+    // --- 5. ACTIONS ---
     const saveInvoice = async () => {
+        setIsSaving(true);
         try {
             const payload = {
                 ...invoiceData,
@@ -58,35 +139,45 @@ export default function CreateInvoice() {
                 issuedDate: invoiceData.issueDate
             };
 
-            const response = await fetch('http://localhost:5000/api/invoices', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+            const url = isEditMode
+                ? `/api/invoices/${id}`
+                : `/api/invoices`;
+
+            const method = isEditMode ? 'PUT' : 'POST';
+
+            const response = await authFetch(url, {
+                method: method,
                 body: JSON.stringify(payload)
             });
 
             if (response.ok) {
-                alert('Invoice Saved Successfully!');
-                navigate('/history');
+                toast.success(isEditMode ? 'Invoice Updated!' : 'Invoice Saved Successfully!');
+                setTimeout(() => navigate('/history'), 1000);
             } else {
-                alert('Failed to save invoice.');
+                toast.error('Failed to save invoice.');
             }
         } catch (error) {
             console.error("Error saving:", error);
-            alert('Error connecting to server.');
+            toast.error('Error connecting to server.');
+        } finally {
+            setIsSaving(false);
         }
     };
 
-    // --- 5. SEND EMAIL FUNCTION (NEW!) ---
-    const sendEmail = async () => {
-        const emailPrompt = prompt("Enter Client Email Address:", "client@example.com");
-        if (!emailPrompt) return;
+    // --- EMAIL LOGIC ---
+    const openEmailModal = () => setIsEmailModalOpen(true);
 
+    const handleSendEmail = async () => {
+        if (!emailTo) {
+            toast.error("Please enter an email address");
+            return;
+        }
+        setIsSending(true);
         try {
-            const response = await fetch('http://localhost:5000/api/send-email', {
+            const response = await authFetch('/api/send-email', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    to: emailPrompt,
+                    to: emailTo,
                     clientName: invoiceData.clientName,
                     invoiceNo: invoiceData.invoiceNo,
                     total: total,
@@ -95,35 +186,64 @@ export default function CreateInvoice() {
             });
 
             if (response.ok) {
-                alert(`Email sent successfully to ${emailPrompt}!`);
+                toast.success(`Email sent to ${emailTo}!`);
+                setIsEmailModalOpen(false);
+                setEmailTo("");
             } else {
-                alert("Failed to send email. Check server console.");
+                toast.error("Failed to send email.");
             }
         } catch (error) {
             console.error(error);
-            alert("Error sending email. Is the server running?");
+            toast.error("Error sending email.");
+        } finally {
+            setIsSending(false);
         }
     };
 
-    // --- 6. PRINT FUNCTION ---
+
+
     const handlePrint = useReactToPrint({
         content: () => componentRef.current,
         documentTitle: `Invoice-${invoiceData.invoiceNo}`,
     });
 
+    const handleDownloadPDF = () => {
+        const element = componentRef.current;
+        const opt = {
+            margin: [0.5, 0.5],
+            filename: `Invoice-${invoiceData.invoiceNo}.pdf`,
+            image: { type: 'jpeg', quality: 0.98 },
+            html2canvas: { scale: 2 },
+            jsPDF: { unit: 'in', format: 'a4', orientation: 'portrait' }
+        };
+
+        // Use toast.promise for better UX
+        toast.promise(
+            html2pdf().set(opt).from(element).save(),
+            {
+                loading: 'Generating PDF...',
+                success: 'PDF Downloaded!',
+                error: 'Failed to generate PDF'
+            }
+        );
+    };
+
     return (
         <div className="min-h-screen bg-gray-100 p-6 md:p-8 font-sans">
-            {/* Top Navigation Bar */}
             <div className="max-w-7xl mx-auto mb-6 flex justify-between items-center print:hidden">
                 <div className="flex items-center gap-4">
-                    <h1 className="text-2xl font-bold text-gray-800">New Invoice</h1>
+                    <div className="flex items-center gap-4">
+                        <h1 className="text-2xl font-bold text-gray-800">{isEditMode ? 'Edit Invoice' : 'New Invoice'}</h1>
+                    </div>
                 </div>
                 <div className="flex gap-3">
 
-                    {/* EMAIL BUTTON (Added Here) */}
+
+                    {/* EMAIL BUTTON */}
                     <button
-                        onClick={sendEmail}
-                        className="flex items-center gap-2 bg-purple-600 text-white px-5 py-2.5 rounded-lg hover:bg-purple-700 transition shadow-lg"
+                        onClick={openEmailModal}
+                        disabled={isSaving}
+                        className="flex items-center gap-2 bg-purple-600 text-white px-5 py-2.5 rounded-lg hover:bg-purple-700 transition shadow-lg disabled:opacity-50"
                     >
                         <Mail size={18} /> Email
                     </button>
@@ -131,28 +251,92 @@ export default function CreateInvoice() {
                     {/* SAVE BUTTON */}
                     <button
                         onClick={saveInvoice}
-                        className="flex items-center gap-2 bg-green-600 text-white px-5 py-2.5 rounded-lg hover:bg-green-700 transition shadow-lg"
+                        disabled={isSaving}
+                        className="flex items-center gap-2 bg-blue-600 text-white px-5 py-2.5 rounded-lg hover:bg-blue-700 transition shadow-lg disabled:opacity-50"
                     >
-                        <Save size={18} /> Save
+                        {isSaving ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
+                        {isSaving ? 'Saving...' : (isEditMode ? 'Update' : 'Save')}
+                    </button>
+
+                    {/* PDF DOWNLOAD BUTTON (New) */}
+                    <button
+                        onClick={handleDownloadPDF}
+                        disabled={isSaving}
+                        className="flex items-center gap-2 bg-slate-900 text-white px-5 py-2.5 rounded-lg hover:bg-slate-800 transition shadow-lg disabled:opacity-50"
+                    >
+                        <Download size={18} /> Download
                     </button>
 
                     {/* PRINT BUTTON */}
                     <button
                         onClick={handlePrint}
-                        className="flex items-center gap-2 bg-slate-900 text-white px-5 py-2.5 rounded-lg hover:bg-slate-800 transition shadow-lg"
+                        disabled={isSaving}
+                        className="flex items-center gap-2 bg-white text-slate-800 border border-slate-300 px-5 py-2.5 rounded-lg hover:bg-slate-50 transition shadow-sm disabled:opacity-50"
                     >
                         <Printer size={18} /> Print
                     </button>
                 </div>
             </div>
 
+            {/* --- EMAIL MODAL --- */}
+            <Modal isOpen={isEmailModalOpen} onClose={() => setIsEmailModalOpen(false)} title="Send Invoice by Email">
+                <div className="space-y-4">
+                    <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Recipient Email</label>
+                        <input
+                            type="email"
+                            placeholder="client@example.com"
+                            value={emailTo}
+                            onChange={(e) => setEmailTo(e.target.value)}
+                            className="w-full border border-gray-300 rounded-lg px-4 py-2 focus:ring-2 focus:ring-purple-500 focus:border-purple-500 outline-none transition"
+                            autoFocus
+                        />
+                    </div>
+                    <div className="flex justify-end gap-3 pt-2">
+                        <button onClick={() => setIsEmailModalOpen(false)} className="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg transition" disabled={isSending}>Cancel</button>
+                        <button onClick={handleSendEmail} disabled={isSending} className="flex items-center gap-2 bg-purple-600 text-white px-6 py-2 rounded-lg hover:bg-purple-700 transition shadow-md disabled:opacity-50">
+                            {isSending ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
+                            {isSending ? 'Sending...' : 'Send Invoice'}
+                        </button>
+                    </div>
+                </div>
+            </Modal>
+
+
+
             <div className="grid gap-8 lg:grid-cols-[1fr,1.3fr] max-w-7xl mx-auto">
-                {/* --- LEFT COLUMN: EDITOR FORM --- */}
+                {/* --- LEFT: EDITOR FORM --- */}
                 <div className="space-y-6 print:hidden">
                     <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 space-y-4">
                         <h2 className="text-sm font-bold text-gray-400 uppercase tracking-wider mb-4">Invoice Details</h2>
                         <div className="grid gap-4">
-                            <InputGroup label="Client Name" value={invoiceData.clientName} onChange={e => handleMetaChange('clientName', e.target.value)} />
+                            <div>
+                                <label className="text-xs font-bold text-gray-500 mb-1 block">Client</label>
+                                <div className="space-y-3">
+                                    <Combobox
+                                        options={savedClients.map(c => ({ label: c.name, value: c.name }))}
+                                        value={invoiceData.clientName}
+                                        onChange={handleClientSelect}
+                                        placeholder="Select or search client..."
+                                    />
+
+                                    <div className="relative">
+                                        <div className="absolute inset-0 flex items-center">
+                                            <span className="w-full border-t border-gray-200" />
+                                        </div>
+                                        <div className="relative flex justify-center text-xs uppercase">
+                                            <span className="bg-white px-2 text-gray-400 italic">Or type manually</span>
+                                        </div>
+                                    </div>
+
+                                    <input
+                                        placeholder="Type Client Name Manually"
+                                        value={invoiceData.clientName}
+                                        onChange={e => handleMetaChange('clientName', e.target.value)}
+                                        className="w-full bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-blue-500 transition"
+                                    />
+                                </div>
+                            </div>
                             <div className="grid grid-cols-2 gap-4">
                                 <InputGroup label="Invoice No" value={invoiceData.invoiceNo} onChange={e => handleMetaChange('invoiceNo', e.target.value)} />
                                 <InputGroup label="Issue Date" type="date" value={invoiceData.issueDate} onChange={e => handleMetaChange('issueDate', e.target.value)} />
@@ -181,83 +365,123 @@ export default function CreateInvoice() {
 
                     <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-200 space-y-4">
                         <h2 className="text-sm font-bold text-gray-400 uppercase tracking-wider">Footer Details</h2>
+                        <InputGroup label="Your UPI ID (for QR Code)" value={invoiceData.upiId} onChange={e => handleMetaChange('upiId', e.target.value)} />
                         <TextAreaGroup label="Payment Info" value={invoiceData.paymentDetails} onChange={e => handleMetaChange('paymentDetails', e.target.value)} />
                         <TextAreaGroup label="Notes" value={invoiceData.notes} onChange={e => handleMetaChange('notes', e.target.value)} />
                     </div>
                 </div>
 
-                {/* --- RIGHT COLUMN: PREVIEW --- */}
+                {/* --- RIGHT: PREVIEW (Professional White Paper) --- */}
                 <div className="print:absolute print:top-0 print:left-0 print:w-full">
-                    <div ref={componentRef} className="bg-slate-900 text-slate-100 p-8 rounded-2xl shadow-2xl min-h-[800px] border border-slate-700 print:bg-white print:text-black print:p-0 print:shadow-none print:border-none print:rounded-none">
-                        <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 mb-8">
-                            <div>
-                                <h1 className="text-3xl font-bold text-indigo-400 print:text-black">EDITLAB</h1>
-                                <p className="text-sm text-slate-300 print:text-gray-600">by Sanjay</p>
-                                <p className="mt-2 text-xs text-slate-500 print:text-gray-500 uppercase tracking-wider">Freelance Video Editor</p>
-                                <p className="text-xs text-indigo-300 mt-1 print:text-gray-500 italic">GST Not Applicable – Freelancer not registered under GST Act</p>
-                            </div>
-                            <div className="text-right text-sm space-y-1 text-slate-300 print:text-gray-800">
-                                <p>Invoice #: <span className="font-semibold text-slate-100 print:text-black">{invoiceData.invoiceNo}</span></p>
-                                <p>Date: <span className="font-semibold text-slate-100 print:text-black">{invoiceData.issueDate}</span></p>
-                                <div className="mt-4">
-                                    <p className="text-xs text-slate-500 uppercase tracking-wider mb-1">Bill To</p>
-                                    <p className="text-lg font-bold text-white print:text-black">{invoiceData.clientName || "Client Name"}</p>
+                    <div
+                        ref={componentRef}
+                        className="bg-white p-12 rounded-sm shadow-xl border border-gray-200 min-h-[800px] print:shadow-none print:border-none print:p-0"
+                    >
+                        {/* Header */}
+                        <div className="flex justify-between items-start border-b-2 pb-8 mb-8" style={{ borderColor: invoiceData.brandColor }}>
+                            <div className="flex gap-4">
+                                {invoiceData.logo && (
+                                    <img src={invoiceData.logo} alt="Logo" className="w-20 h-20 object-contain rounded-lg" />
+                                )}
+                                <div>
+                                    <h1 className="text-4xl font-black text-gray-900 tracking-tight" style={{ color: invoiceData.brandColor }}>EDITLAB</h1>
+                                    <p className="text-sm font-medium text-gray-500 mt-1">by Sanjay</p>
+                                    <p className="text-xs text-gray-400 uppercase tracking-widest mt-2">Freelance Video Editor</p>
                                 </div>
+                            </div>
+                            <div className="text-right">
+                                <h2 className="text-2xl font-bold uppercase tracking-widest mb-1" style={{ color: invoiceData.brandColor }}>Invoice</h2>
+                                <p className="text-lg font-bold text-gray-900">{invoiceData.invoiceNo}</p>
+                                <p className="text-sm text-gray-500 mt-1">Date: {invoiceData.issueDate}</p>
                             </div>
                         </div>
 
-                        <div className="mt-8 border-t border-slate-700 print:border-gray-300 pt-4">
-                            <table className="w-full text-sm">
+                        {/* Bill To */}
+                        <div className="mb-10">
+                            <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Bill To</p>
+                            <h2 className="text-xl font-bold text-gray-900">{invoiceData.clientName || "Client Name"}</h2>
+                        </div>
+
+                        {/* Table */}
+                        <div className="mb-8">
+                            <table className="w-full text-left border-collapse">
                                 <thead>
-                                    <tr className="text-slate-500 border-b border-slate-700 print:border-gray-300 print:text-gray-600">
-                                        <th className="py-3 text-left font-normal uppercase text-xs tracking-wider">Description</th>
-                                        <th className="py-3 text-right font-normal uppercase text-xs tracking-wider">Qty</th>
-                                        <th className="py-3 text-right font-normal uppercase text-xs tracking-wider">Rate</th>
-                                        <th className="py-3 text-right font-normal uppercase text-xs tracking-wider">Amount</th>
+                                    <tr className="border-b border-gray-300 text-xs font-bold text-gray-500 uppercase tracking-wider">
+                                        <th className="py-3">Description</th>
+                                        <th className="py-3 text-center">Qty</th>
+                                        <th className="py-3 text-right">Rate</th>
+                                        <th className="py-3 text-right">Amount</th>
                                     </tr>
                                 </thead>
-                                <tbody className="divide-y divide-slate-800 print:divide-gray-100 text-slate-200 print:text-gray-800">
+                                <tbody>
                                     {items.map((item, i) => (
-                                        <tr key={i}>
-                                            <td className="py-4">{item.description}</td>
-                                            <td className="py-4 text-right">{item.qty}</td>
-                                            <td className="py-4 text-right">₹{Number(item.rate).toLocaleString()}</td>
-                                            <td className="py-4 text-right font-medium">₹{(Number(item.qty) * Number(item.rate)).toLocaleString()}</td>
+                                        <tr key={i} className="border-b border-gray-100 text-sm">
+                                            <td className="py-4 text-gray-800 font-medium">{item.description}</td>
+                                            <td className="py-4 text-center text-gray-600">{item.qty}</td>
+                                            <td className="py-4 text-right text-gray-600">₹{Number(item.rate).toLocaleString()}</td>
+                                            <td className="py-4 text-right font-bold text-gray-900">₹{(Number(item.qty) * Number(item.rate)).toLocaleString()}</td>
                                         </tr>
                                     ))}
                                 </tbody>
                             </table>
                         </div>
 
-                        <div className="mt-8 grid gap-8 md:grid-cols-2">
-                            <div className="space-y-6 text-xs text-slate-400 print:text-gray-600">
+                        {/* Footer Section */}
+                        <div className="grid grid-cols-2 gap-12 pt-4">
+                            {/* Left: Notes & Bank */}
+                            <div className="space-y-6">
+                                {/* QR CODE GENERATOR */}
+                                {invoiceData.upiId && total > 0 && (
+                                    <div className="flex items-center gap-4 bg-gray-50 p-3 rounded border border-gray-200 print:bg-white print:border-gray-300">
+                                        <div className="bg-white p-1">
+                                            <QRCodeCanvas
+                                                value={`upi://pay?pa=${invoiceData.upiId}&pn=EditLab&am=${total}&cu=INR`}
+                                                size={88}
+                                            />
+                                        </div>
+                                        <div>
+                                            <p className="text-xs font-bold text-gray-800">Scan to Pay</p>
+                                            <p className="text-[10px] text-gray-500">BHIM UPI / GPay / PhonePe</p>
+                                            <p className="text-[10px] font-mono text-gray-900 mt-1">₹{total.toLocaleString()}</p>
+                                        </div>
+                                    </div>
+                                )}
                                 <div>
-                                    <p className="font-semibold text-slate-300 uppercase tracking-wider mb-2 print:text-gray-800">Re-work Policy</p>
-                                    <ul className="list-disc list-inside space-y-1">
-                                        <li>2 rounds of revisions included</li>
-                                        <li>Additional revisions charged at ₹200 per change</li>
-                                    </ul>
+                                    <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Payment Details</p>
+                                    <p className="text-xs text-gray-600 whitespace-pre-line leading-relaxed font-mono bg-gray-50 p-3 rounded print:bg-transparent print:p-0">
+                                        {invoiceData.paymentDetails}
+                                    </p>
                                 </div>
                                 <div>
-                                    <p className="font-semibold text-slate-300 uppercase tracking-wider mb-2 print:text-gray-800">Notes</p>
-                                    <p className="leading-relaxed">{invoiceData.notes}</p>
+                                    <p className="text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">Notes</p>
+                                    <p className="text-xs text-gray-500 leading-relaxed">
+                                        {invoiceData.notes}
+                                    </p>
                                 </div>
                             </div>
-                            <div className="space-y-4">
-                                <div className="bg-slate-800/50 p-4 rounded-lg border border-slate-700 print:bg-gray-50 print:border-gray-200">
-                                    <div className="space-y-2 text-sm text-slate-300 print:text-gray-600">
-                                        <div className="flex justify-between"><span>Subtotal</span><span>₹{subtotal.toLocaleString()}</span></div>
-                                        <div className="border-t border-slate-600 mt-3 pt-3 flex justify-between text-lg font-bold text-white print:text-black"><span>Total</span><span className="text-indigo-400 print:text-black">₹{total.toLocaleString()}</span></div>
+
+                            {/* Right: Totals */}
+                            <div className="flex flex-col justify-start">
+                                <div className="space-y-3">
+                                    <div className="flex justify-between text-sm text-gray-600">
+                                        <span>Subtotal</span>
+                                        <span>₹{subtotal.toLocaleString()}</span>
                                     </div>
-                                </div>
-                                <div>
-                                    <p className="text-xs font-semibold text-slate-300 uppercase tracking-wide mb-2 print:text-gray-800">Payment Details</p>
-                                    <p className="text-xs text-slate-400 whitespace-pre-line leading-relaxed print:text-gray-600">{invoiceData.paymentDetails}</p>
+                                    <div className="flex justify-between text-sm text-gray-600 border-b border-gray-200 pb-3">
+                                        <span>Tax (0%)</span>
+                                        <span>₹0</span>
+                                    </div>
+                                    <div className="flex justify-between items-center pt-1">
+                                        <span className="text-lg font-bold text-gray-900">Total</span>
+                                        <span className="text-2xl font-bold text-gray-900">₹{total.toLocaleString()}</span>
+                                    </div>
                                 </div>
                             </div>
                         </div>
 
-                        <div className="mt-12 pt-6 border-t border-slate-800 print:border-gray-200 text-center text-xs text-slate-600 print:text-gray-400">Generated via EditLab Invoice System</div>
+                        <div className="mt-20 border-t border-gray-100 pt-8 text-center">
+                            <p className="text-xs text-gray-400 italic">Thank you for your business</p>
+                        </div>
                     </div>
                 </div>
             </div>

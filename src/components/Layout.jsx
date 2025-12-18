@@ -1,5 +1,6 @@
 import React from 'react';
 import { Outlet } from 'react-router-dom';
+import { Toaster } from 'react-hot-toast';
 import Sidebar from './Sidebar';
 
 const Layout = () => {
@@ -12,6 +13,7 @@ const Layout = () => {
             {/* ml-64 pushes content to the right so it doesn't hide behind the sidebar */}
             <main className="flex-1 ml-64 p-8">
                 {/* <Outlet /> is a placeholder where the child route (Dashboard/Create) renders */}
+                <Toaster position="top-right" toastOptions={{ duration: 3000 }} />
                 <Outlet />
             </main>
         </div>

@@ -1,10 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { Trash2, Eye, Search, FileX } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Trash2, Eye, Search, FileX, AlertCircle, CheckCircle, Clock } from 'lucide-react';
+import toast from 'react-hot-toast';
+import Skeleton from '../components/ui/Skeleton';
+import { useAuth } from '../context/AuthContext';
 
 const History = () => {
     const [invoices, setInvoices] = useState([]);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState(null);
     const [searchTerm, setSearchTerm] = useState("");
+    const { authFetch } = useAuth();
 
     // 1. Fetch Data on Load
     useEffect(() => {
@@ -13,12 +19,26 @@ const History = () => {
 
     const fetchInvoices = async () => {
         try {
-            const res = await fetch('http://localhost:5000/api/invoices');
+            // FIX: Ensure URL is correct
+            const res = await authFetch('/api/invoices');
+
+            // FIX: Check if response is OK (200-299)
+            if (!res.ok) {
+                throw new Error(`Server Error: ${res.statusText}`);
+            }
+
             const data = await res.json();
-            setInvoices(data.reverse()); // Show newest first
-            setLoading(false);
+
+            // FIX: Ensure data is an array before reversing
+            if (Array.isArray(data)) {
+                setInvoices(data.reverse());
+            } else {
+                setInvoices([]);
+            }
         } catch (error) {
             console.error("Error fetching invoices:", error);
+            setError("Failed to load invoices. Is the server running?");
+        } finally {
             setLoading(false);
         }
     };
@@ -28,25 +48,58 @@ const History = () => {
         if (!window.confirm("Are you sure you want to delete this invoice?")) return;
 
         try {
-            await fetch(`http://localhost:5000/api/invoices/${id}`, { method: 'DELETE' });
-            // Remove from UI immediately
-            setInvoices(invoices.filter(inv => inv._id !== id));
+            const res = await authFetch(`/api/invoices/${id}`, {
+                method: 'DELETE'
+            });
+
+            if (res.ok) {
+                setInvoices(invoices.filter(inv => inv._id !== id));
+                toast.success("Invoice deleted");
+            } else {
+                alert("Failed to delete invoice");
+            }
         } catch (error) {
+            console.error("Delete error:", error);
             alert("Error deleting invoice");
+        }
+    };
+
+    // 3. Toggle Status
+    const toggleStatus = async (invoice) => {
+        const newStatus = invoice.status === 'Paid' ? 'Pending' : 'Paid';
+
+        // Optimistic UI Update
+        const updatedInvoices = invoices.map(inv =>
+            inv._id === invoice._id ? { ...inv, status: newStatus } : inv
+        );
+        setInvoices(updatedInvoices);
+
+        try {
+            await authFetch(`/api/invoices/${invoice._id}/status`, {
+                method: 'PATCH',
+                body: JSON.stringify({ status: newStatus })
+            });
+            toast.success(`Marked as ${newStatus}`);
+        } catch (error) {
+            console.error(error);
+            toast.error("Failed to update status");
+            // Revert changes on error
+            setInvoices(invoices);
         }
     };
 
     // 3. Calculate Invoice Total (Helper)
     const calculateTotal = (items) => {
-        if (!items) return 0;
-        return items.reduce((acc, item) => acc + (item.qty * item.rate), 0);
+        if (!items || !Array.isArray(items)) return 0;
+        return items.reduce((acc, item) => acc + (Number(item.qty) * Number(item.rate)), 0);
     };
 
     // 4. Filter Logic
     const filteredInvoices = invoices.filter(inv => {
-        // Handle both naming conventions (New vs Old)
-        const client = inv.billTo || inv.clientName || "";
-        const id = inv.invoiceNumber || inv.invoiceNo || "";
+        // Fallback for older data naming conventions
+        const client = inv.billTo || inv.clientName || "Unknown Client";
+        const id = inv.invoiceNumber || inv.invoiceNo || "Unknown ID";
+
         return client.toLowerCase().includes(searchTerm.toLowerCase()) ||
             id.toLowerCase().includes(searchTerm.toLowerCase());
     });
@@ -69,15 +122,32 @@ const History = () => {
                         placeholder="Search client or ID..."
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
-                        className="pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 w-64 text-sm"
+                        className="pl-10 pr-4 py-2 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 w-64 text-sm shadow-sm"
                     />
                 </div>
             </div>
 
+            {/* Error Message */}
+            {error && (
+                <div className="bg-red-50 text-red-600 p-4 rounded-lg mb-6 flex items-center gap-2 border border-red-200">
+                    <AlertCircle size={20} />
+                    {error}
+                </div>
+            )}
+
             {/* Table Section */}
             <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
                 {loading ? (
-                    <div className="p-12 text-center text-slate-500">Loading your invoices...</div>
+                    <div className="p-6">
+                        {[1, 2, 3, 4, 5].map(i => (
+                            <div key={i} className="flex gap-4 mb-4 items-center">
+                                <Skeleton className="h-4 w-1/6" />
+                                <Skeleton className="h-4 w-1/4" />
+                                <Skeleton className="h-4 w-1/6" />
+                                <Skeleton className="h-4 w-1/6 ml-auto" />
+                            </div>
+                        ))}
+                    </div>
                 ) : filteredInvoices.length === 0 ? (
                     <div className="p-12 text-center flex flex-col items-center text-slate-400">
                         <FileX size={48} className="mb-4 opacity-50" />
@@ -90,6 +160,7 @@ const History = () => {
                                 <th className="px-6 py-4">Invoice No</th>
                                 <th className="px-6 py-4">Client</th>
                                 <th className="px-6 py-4">Date</th>
+                                <th className="px-6 py-4">Status</th>
                                 <th className="px-6 py-4 text-right">Amount</th>
                                 <th className="px-6 py-4 text-center">Actions</th>
                             </tr>
@@ -97,28 +168,34 @@ const History = () => {
                         <tbody className="divide-y divide-slate-100">
                             {filteredInvoices.map((inv) => (
                                 <tr key={inv._id} className="hover:bg-slate-50 transition">
-                                    {/* FIX: Use 'invoiceNumber' (DB name) OR 'invoiceNo' (State name) */}
                                     <td className="px-6 py-4 font-medium text-blue-600">
                                         {inv.invoiceNumber || inv.invoiceNo}
                                     </td>
-
-                                    {/* FIX: Use 'billTo' (DB name) OR 'clientName' (State name) */}
                                     <td className="px-6 py-4 text-slate-700 font-medium">
                                         {inv.billTo || inv.clientName}
                                     </td>
-
-                                    {/* FIX: Use 'issuedDate' (DB name) OR 'issueDate' (State name) */}
-                                    <td className="px-6 py-4 text-slate-500">
+                                    <td className="px-6 py-4 text-slate-500 font-mono text-xs">
                                         {inv.issuedDate || inv.issueDate}
                                     </td>
-
+                                    <td className="px-6 py-4">
+                                        <button
+                                            onClick={() => toggleStatus(inv)}
+                                            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-bold border transition ${inv.status === 'Paid'
+                                                ? "bg-green-50 text-green-600 border-green-200 hover:bg-green-100"
+                                                : "bg-yellow-50 text-yellow-600 border-yellow-200 hover:bg-yellow-100"
+                                                }`}
+                                        >
+                                            {inv.status === 'Paid' ? <CheckCircle size={12} /> : <Clock size={12} />}
+                                            {inv.status || 'Pending'}
+                                        </button>
+                                    </td>
                                     <td className="px-6 py-4 text-right font-bold text-slate-900">
                                         ₹{calculateTotal(inv.items).toLocaleString()}
                                     </td>
                                     <td className="px-6 py-4 flex justify-center gap-3">
-                                        <button className="text-slate-400 hover:text-blue-600 transition" title="View">
+                                        <Link to={`/edit/${inv._id}`} className="text-slate-400 hover:text-blue-600 transition" title="Edit / View">
                                             <Eye size={18} />
-                                        </button>
+                                        </Link>
                                         <button
                                             onClick={() => handleDelete(inv._id)}
                                             className="text-slate-400 hover:text-red-600 transition"
