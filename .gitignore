@@ -51,3 +51,5 @@ Thumbs.db
 *.njsproj
 *.sln
 *.sw?
+# WhatsApp Web JS auth/session data
+server/.wwebjs_auth/
